@@ -52,6 +52,12 @@ class ClassifierTest extends TestCase
             'comment' => 'Label',
         ];
         $int = ['type' => 'int', 'nullable' => false, 'default' => 0, 'unsigned' => true, 'comment' => 'Qty'];
+        $mariaDbDrop = [
+            'server_version' => '10.6.21-MariaDB',
+            'instant_column_allowed' => 'add_drop_reorder',
+            'row_format' => 'Dynamic',
+            'column_indexed' => false,
+        ];
 
         return [
             'new table' => [SchemaChange::KIND_NEW_TABLE, [], 'metadata', false, false, false],
@@ -61,9 +67,57 @@ class ClassifierTest extends TestCase
                 SchemaChange::KIND_ADD_COLUMN, ['identity' => true], 'inplace', true, true, true,
             ],
             'add column, fulltext table' => [
-                SchemaChange::KIND_ADD_COLUMN, ['table_has_fulltext' => true], 'inplace', true, true, true,
+                SchemaChange::KIND_ADD_COLUMN, ['table_has_fulltext' => true], 'copy', true, true, true,
             ],
             'drop column' => [SchemaChange::KIND_DROP_COLUMN, [], 'inplace', true, true, false],
+            'drop column: MariaDB 10.6' => [
+                SchemaChange::KIND_DROP_COLUMN, $mariaDbDrop, 'instant', false, false, false,
+            ],
+            'drop column: MariaDB 11.4' => [
+                SchemaChange::KIND_DROP_COLUMN,
+                ['server_version' => '11.4.2-MariaDB-log'] + $mariaDbDrop,
+                'instant', false, false, false,
+            ],
+            'drop column: MariaDB 10.3' => [
+                SchemaChange::KIND_DROP_COLUMN,
+                ['server_version' => '10.3.39-MariaDB'] + $mariaDbDrop,
+                'inplace', true, true, false,
+            ],
+            'drop column: MySQL 8 is still costed as a rebuild' => [
+                SchemaChange::KIND_DROP_COLUMN,
+                ['server_version' => '8.4.3'] + $mariaDbDrop,
+                'inplace', true, true, false,
+            ],
+            'drop column: MariaDB, indexed' => [
+                SchemaChange::KIND_DROP_COLUMN,
+                ['column_indexed' => true] + $mariaDbDrop,
+                'inplace', true, true, false,
+            ],
+            'drop column: MariaDB, index unknown' => [
+                SchemaChange::KIND_DROP_COLUMN,
+                array_diff_key($mariaDbDrop, ['column_indexed' => true]),
+                'inplace', true, true, false,
+            ],
+            'drop column: MariaDB, compressed' => [
+                SchemaChange::KIND_DROP_COLUMN,
+                ['row_format' => 'Compressed'] + $mariaDbDrop,
+                'inplace', true, true, false,
+            ],
+            'drop column: MariaDB, row format unknown' => [
+                SchemaChange::KIND_DROP_COLUMN,
+                ['row_format' => null] + $mariaDbDrop,
+                'inplace', true, true, false,
+            ],
+            'drop column: MariaDB, instant disallowed' => [
+                SchemaChange::KIND_DROP_COLUMN,
+                ['instant_column_allowed' => 'add_last'] + $mariaDbDrop,
+                'inplace', true, true, false,
+            ],
+            'drop column: MariaDB, fulltext table' => [
+                SchemaChange::KIND_DROP_COLUMN,
+                ['table_has_fulltext' => true] + $mariaDbDrop,
+                'copy', true, true, true,
+            ],
             'add btree index' => [
                 SchemaChange::KIND_ADD_INDEX, ['element_type' => 'btree'], 'inplace', true, false, false,
             ],
@@ -76,6 +130,16 @@ class ClassifierTest extends TestCase
             ],
             'add foreign key' => [
                 SchemaChange::KIND_ADD_CONSTRAINT, ['element_type' => 'foreign'], 'inplace', true, false, false,
+            ],
+            'add foreign key, supporting index exists' => [
+                SchemaChange::KIND_ADD_CONSTRAINT,
+                ['element_type' => 'foreign', 'has_supporting_index' => true],
+                'metadata', false, false, false,
+            ],
+            'add foreign key, no supporting index' => [
+                SchemaChange::KIND_ADD_CONSTRAINT,
+                ['element_type' => 'foreign', 'has_supporting_index' => false],
+                'inplace', true, false, false,
             ],
             'add primary key' => [
                 SchemaChange::KIND_ADD_CONSTRAINT, ['element_type' => 'primary'], 'inplace', true, true, false,
@@ -164,6 +228,7 @@ class ClassifierTest extends TestCase
         );
 
         self::assertTrue($change->blocksWrites);
+        self::assertSame('copy', $change->algorithm);
         self::assertSame('blocking', $change->getImpact());
         self::assertStringContainsString('FULLTEXT', $change->note);
     }

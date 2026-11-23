@@ -19,16 +19,20 @@ use Byte8\MigrationForecast\Model\Data\SchemaChange;
  * | add column                          | INSTANT   | no      | yes               |
  * | add auto-increment column           | INPLACE   | yes     | no                |
  * | drop column                         | INPLACE   | yes     | yes               |
+ * | drop unindexed column (MariaDB)     | INSTANT   | no      | yes               |
  * | modify column: comment / default    | metadata  | no      | yes               |
  * | modify column: extend VARCHAR       | INPLACE   | no      | yes               |
  * | modify column: nullability          | INPLACE   | yes     | yes               |
  * | modify column: anything else        | COPY      | yes     | no                |
- * | add index / unique / foreign key    | INPLACE   | no      | yes               |
+ * | add index / unique                  | INPLACE   | no      | yes               |
+ * | add foreign key, index exists       | metadata  | no      | yes               |
+ * | add foreign key, no index           | INPLACE   | no      | yes               |
  * | add FULLTEXT index                  | INPLACE   | no      | no                |
  * | add primary key                     | INPLACE   | yes     | yes               |
  * | drop index / unique / foreign key   | metadata  | no      | yes               |
  * | drop primary key                    | COPY      | yes     | no                |
  * | table engine / charset / resource   | COPY      | yes     | no                |
+ * | any rebuild of a FULLTEXT table     | COPY      | yes     | no                |
  *
  * Where MySQL's behaviour depends on something not known here (server
  * version, whether a dropped column is indexed), the slower class wins: the
@@ -37,13 +41,17 @@ use Byte8\MigrationForecast\Model\Data\SchemaChange;
 class Classifier
 {
     private const VARCHAR_SINGLE_LENGTH_BYTE_MAX = 255;
+    private const MARIADB_INSTANT_DROP_MIN_VERSION = '10.4.0';
+    private const MARIADB_INSTANT_DROP_ALLOWED = 'add_drop_reorder';
 
     /**
      * @param string $table
      * @param string $kind One of SchemaChange::KIND_*.
      * @param string $name
      * @param array<string, mixed> $context element_type, identity, table_has_fulltext,
-     *                                      old, new (diff-sensitive params), bytes_per_char.
+     *                                      old, new (diff-sensitive params), bytes_per_char,
+     *                                      column_indexed, has_supporting_index, row_format,
+     *                                      server_version, instant_column_allowed.
      * @return SchemaChange Classified, not yet costed.
      */
     public function classify(string $table, string $kind, string $name, array $context = []): SchemaChange
@@ -55,14 +63,12 @@ class Classifier
             SchemaChange::KIND_DROP_TABLE,
             SchemaChange::KIND_DROP_INDEX => $this->metadata(),
             SchemaChange::KIND_ADD_COLUMN => $this->addColumn($context),
-            SchemaChange::KIND_DROP_COLUMN => $this->inplaceRebuild(
-                'Table rebuild. INSTANT on MySQL 8.0.29+ when the column is not indexed.'
-            ),
+            SchemaChange::KIND_DROP_COLUMN => $this->dropColumn($context),
             SchemaChange::KIND_MODIFY_COLUMN => $this->modifyColumn($context),
             SchemaChange::KIND_ADD_INDEX => $elementType === 'fulltext'
                 ? [SchemaChange::ALGORITHM_INPLACE, true, false, true, 'FULLTEXT build blocks writes.']
                 : [SchemaChange::ALGORITHM_INPLACE, true, false, false, ''],
-            SchemaChange::KIND_ADD_CONSTRAINT => $this->addConstraint($elementType),
+            SchemaChange::KIND_ADD_CONSTRAINT => $this->addConstraint($elementType, $context),
             SchemaChange::KIND_DROP_CONSTRAINT => $elementType === 'primary'
                 ? $this->copy('Dropping a primary key rebuilds the table.')
                 : $this->metadata(),
@@ -71,10 +77,11 @@ class Classifier
             default => $this->copy('Unrecognised operation; assumed blocking.'),
         };
 
-        // An in-place rebuild of a table carrying a FULLTEXT index cannot run alongside writes.
-        if ($rebuild && !$blocks && !empty($context['table_has_fulltext'])) {
+        // A table carrying a FULLTEXT index cannot be rebuilt in place: it is copied, blocking writes.
+        if ($rebuild && $algorithm === SchemaChange::ALGORITHM_INPLACE && !empty($context['table_has_fulltext'])) {
+            $algorithm = SchemaChange::ALGORITHM_COPY;
             $blocks = true;
-            $note = trim($note . ' Table has a FULLTEXT index, so the rebuild blocks writes.');
+            $note = trim($note . ' Table has a FULLTEXT index, so the rebuild is a table copy and blocks writes.');
         }
 
         return new SchemaChange($table, $kind, $name, $algorithm, $rowScaled, $rebuild, $blocks, $note);
@@ -127,20 +134,61 @@ class Classifier
     }
 
     /**
-     * @param string $elementType
+     * @param array<string, mixed> $context
      * @return array{string, bool, bool, bool, string}
      */
-    private function addConstraint(string $elementType): array
+    private function dropColumn(array $context): array
+    {
+        if ($this->canDropColumnInstantly($context)) {
+            return [SchemaChange::ALGORITHM_INSTANT, false, false, false, 'INSTANT on MariaDB 10.4+.'];
+        }
+
+        return $this->inplaceRebuild('Table rebuild. INSTANT on MySQL 8.0.29+ when the column is not indexed.');
+    }
+
+    /**
+     * MariaDB 10.4+ drops a column instantly unless it is indexed, the table has
+     * a FULLTEXT index or is ROW_FORMAT=COMPRESSED, or the server disallows it.
+     * Anything unknown counts against: the rebuild remains the upper bound.
+     *
+     * @param array<string, mixed> $context
+     * @return bool
+     */
+    private function canDropColumnInstantly(array $context): bool
+    {
+        if (!preg_match('/(\d+\.\d+\.\d+)-MariaDB/i', (string) ($context['server_version'] ?? ''), $version)
+            || version_compare($version[1], self::MARIADB_INSTANT_DROP_MIN_VERSION, '<')
+        ) {
+            return false;
+        }
+        $rowFormat = strtolower((string) ($context['row_format'] ?? ''));
+
+        return ($context['column_indexed'] ?? true) === false
+            && empty($context['table_has_fulltext'])
+            && $rowFormat !== ''
+            && $rowFormat !== 'compressed'
+            && ($context['instant_column_allowed'] ?? null) === self::MARIADB_INSTANT_DROP_ALLOWED;
+    }
+
+    /**
+     * @param string $elementType
+     * @param array<string, mixed> $context
+     * @return array{string, bool, bool, bool, string}
+     */
+    private function addConstraint(string $elementType, array $context): array
     {
         return match ($elementType) {
             'primary' => $this->inplaceRebuild('Adding a primary key rebuilds the table.'),
-            'foreign' => [
-                SchemaChange::ALGORITHM_INPLACE,
-                true,
-                false,
-                false,
-                'Costed as an index build: InnoDB creates a supporting index when none exists.',
-            ],
+            // setup:upgrade runs with FOREIGN_KEY_CHECKS=0, so existing rows are not validated.
+            'foreign' => !empty($context['has_supporting_index'])
+                ? $this->metadata('Supporting index exists; setup:upgrade does not validate existing rows.')
+                : [
+                    SchemaChange::ALGORITHM_INPLACE,
+                    true,
+                    false,
+                    false,
+                    'Costed as an index build: InnoDB creates a supporting index when none exists.',
+                ],
             default => [SchemaChange::ALGORITHM_INPLACE, true, false, false, ''],
         };
     }

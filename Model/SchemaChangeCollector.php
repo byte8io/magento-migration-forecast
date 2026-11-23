@@ -145,7 +145,9 @@ class SchemaChangeCollector
     private function describeElement(ElementInterface $element, bool $adding): array
     {
         if ($element instanceof Column) {
-            return [$adding ? SchemaChange::KIND_ADD_COLUMN : SchemaChange::KIND_DROP_COLUMN, []];
+            return $adding
+                ? [SchemaChange::KIND_ADD_COLUMN, []]
+                : [SchemaChange::KIND_DROP_COLUMN, ['column_indexed' => $this->isColumnIndexed($element)]];
         }
         if ($element instanceof Index) {
             return [
@@ -154,10 +156,71 @@ class SchemaChangeCollector
             ];
         }
 
-        return [
-            $adding ? SchemaChange::KIND_ADD_CONSTRAINT : SchemaChange::KIND_DROP_CONSTRAINT,
-            ['element_type' => $element instanceof Reference ? 'foreign' : strtolower((string) $element->getType())],
+        $context = [
+            'element_type' => $element instanceof Reference ? 'foreign' : strtolower((string) $element->getType()),
         ];
+        if ($adding && $element instanceof Reference) {
+            $context['has_supporting_index'] = $this->hasSupportingIndex($element);
+        }
+
+        return [$adding ? SchemaChange::KIND_ADD_CONSTRAINT : SchemaChange::KIND_DROP_CONSTRAINT, $context];
+    }
+
+    /**
+     * Whether any index or key on the table includes the column.
+     *
+     * @param Column $column
+     * @return bool
+     */
+    private function isColumnIndexed(Column $column): bool
+    {
+        $table = $column->getTable();
+        foreach ($table->getIndexes() as $index) {
+            if (in_array($column->getName(), $index->getColumnNames(), true)) {
+                return true;
+            }
+        }
+        foreach ($table->getInternalConstraints() as $constraint) {
+            if (in_array($column->getName(), $constraint->getColumnNames(), true)) {
+                return true;
+            }
+        }
+        foreach ($table->getReferenceConstraints() as $reference) {
+            if ($reference->getColumn()->getName() === $column->getName()) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Whether a B-tree index or key already leads with the foreign key's column.
+     *
+     * The declared table is read, so an index added by the same upgrade counts:
+     * that index is costed as its own change.
+     *
+     * @param Reference $reference
+     * @return bool
+     */
+    private function hasSupportingIndex(Reference $reference): bool
+    {
+        $table = $reference->getTable();
+        $column = $reference->getColumn()->getName();
+        foreach ($table->getIndexes() as $index) {
+            if (strtolower((string) $index->getIndexType()) !== Index::FULLTEXT_INDEX
+                && ($index->getColumnNames()[0] ?? null) === $column
+            ) {
+                return true;
+            }
+        }
+        foreach ($table->getInternalConstraints() as $constraint) {
+            if (($constraint->getColumnNames()[0] ?? null) === $column) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**

@@ -67,7 +67,7 @@ licence key, no telemetry and no network call of any kind.
 | Adobe Commerce | 2.4.4 – 2.4.9 | Same framework line; not run in CI |
 | **PHP** | 8.1 – 8.5 | Unit tests in CI on every version |
 | **MySQL** | 8.4 | CI database. The classification follows MySQL 8's online-DDL rules, so 8.0 behaves the same except where noted under Limits |
-| MariaDB | 10.6 | Runs (developed against it); the matrix is MySQL's, so treat the class as an approximation |
+| MariaDB | 10.6 | Developed and benchmarked against it. Instant column drops are detected on 10.4+; the rest of the matrix is MySQL's, so treat the class as an approximation |
 
 On Mage-OS the requirement on `magento/framework` is satisfied by
 `mage-os/framework`, so `composer require` works unchanged — no patches, no
@@ -196,17 +196,20 @@ workflow — because the forecast needs the live database.
    | Add column | INSTANT | no | allowed |
    | Add auto-increment column | INPLACE | yes | **blocked** |
    | Drop column | INPLACE | yes | allowed |
+   | Drop unindexed column on MariaDB 10.4+ | INSTANT | no | allowed |
    | Modify column: comment or default | metadata | no | allowed |
    | Modify column: extend `VARCHAR` within the same length-byte class | INPLACE | no | allowed |
    | Modify column: nullability | INPLACE | yes | allowed |
    | Modify column: anything else (type, shrink, unsigned…) | COPY | yes | **blocked** |
-   | Add index / unique / foreign key | INPLACE | no | allowed |
+   | Add index / unique | INPLACE | no | allowed |
+   | Add foreign key, supporting index exists | metadata | no | allowed |
+   | Add foreign key, no supporting index | INPLACE | no | allowed |
    | Add FULLTEXT index | INPLACE | no | **blocked** |
    | Add primary key | INPLACE | yes | allowed |
    | Drop index / unique / foreign key | metadata | no | allowed |
    | Drop primary key | COPY | yes | **blocked** |
    | Table engine / charset / resource | COPY | yes | **blocked** |
-   | Any rebuild of a table that has a FULLTEXT index | — | yes | **blocked** |
+   | Any rebuild of a table that has a FULLTEXT index | COPY | yes | **blocked** |
 
 3. **Row-scaled operations are costed** from `information_schema` row counts
    and a throughput per class. Magento folds all changes to one table into a
@@ -236,15 +239,18 @@ is pending than review it by eye.
 - **It is an estimate.** Row counts for InnoDB are approximate and the default
   throughputs are conservative guesses for mid-range hosting. Time one real
   `ALTER` on your host and pass `--inplace-rate` / `--copy-rate`.
-- **When in doubt it assumes the slower class.** A dropped column is costed as a
-  rebuild although MySQL 8.0.29+ can often do it instantly; a foreign key is
-  costed as an index build although one may already exist.
+- **It forecasts DDL time, not total upgrade time.** Most of a `setup:upgrade`
+  is not DDL. Framework DDL outside the declarative schema (recurring scripts,
+  indexer replica tables) also runs on every upgrade and is not counted.
+- **When in doubt it assumes the slower class.** On MySQL, a dropped column is
+  costed as a rebuild although 8.0.29+ can often do it instantly.
 - **Metadata-lock waits are not modelled.** Even an instant `ALTER` queues
   behind a long-running transaction on the same table.
 - **Modules missing from `app/etc/config.php`** are enabled by `setup:upgrade`
   but are invisible to the diff until then. The command warns about each one.
 - **MariaDB** follows the same matrix closely enough for the classification to
-  hold, but it was written against MySQL 8's documentation.
+  hold, but apart from instant column drops it was written against MySQL 8's
+  documentation.
 - **Split databases:** tables on a non-default connection are sized through
   their own connection, but this path is not covered by CI.
 

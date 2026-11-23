@@ -63,10 +63,14 @@ class Forecaster
         $changes = [];
         $byTable = [];
         $anyRowsUnknown = false;
+        $serverInfo = [];
         foreach ($pending as $item) {
             $tableStats = $stats[$item['table']] ?? null;
             $context = $item['context'];
             $context['bytes_per_char'] = $tableStats ? $this->bytesPerChar($tableStats['collation']) : null;
+            $context['row_format'] = $tableStats['row_format'] ?? null;
+            $serverInfo[$item['resource']] ??= $this->tableStatsProvider->getServerInfo($item['resource']);
+            $context += $serverInfo[$item['resource']];
 
             $change = $costModel->cost(
                 $this->classifier->classify($item['table'], $item['kind'], $item['name'], $context),
