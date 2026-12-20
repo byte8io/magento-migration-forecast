@@ -110,6 +110,14 @@ jobs:
           tools: composer:v2
           coverage: none
 
+      # Current Composer (2.11 on the runners) refuses package versions that have a security advisory, and
+      # every predis 2.x release is flagged (PKSA-b567-hr8h-6y87). Magento and
+      # Mage-OS require predis ^2.0, so the stock project can't be created. This
+      # job tests the module, not Magento's own dependencies: turn off advisory
+      # blocking only. Malware blocking and the audit report stay on.
+      - name: Allow Magento's flagged dependencies
+        run: composer config --global policy.advisories.block false
+
       - name: Create project
         run: >-
           composer create-project --no-interaction --no-progress
