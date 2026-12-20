@@ -24,7 +24,8 @@
     "authors": [
         {
             "name": "Byte8 Ltd",
-            "email": "helo@byte8.io"
+            "email": "helo@byte8.io",
+            "homepage": "https://byte8.io"
         }
     ],
     "require": {

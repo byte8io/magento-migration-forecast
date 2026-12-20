@@ -281,7 +281,7 @@ The unit tests are framework-free and run from a plain clone with `phpunit`.
 ## Credits
 
 Built and maintained by [Byte8](https://byte8.io). Extracted from the
-migration-intelligence engine in [Orbit](https://byte8.io/orbit), Byte8's
+migration-intelligence engine in [Orbit](https://byte8.io/products/orbit), Byte8's
 zero-downtime deployment service for Magento, where the same forecast sizes the
 traffic-hold window for each deploy.
 
