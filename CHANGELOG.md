@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.3.3](https://github.com/byte8io/magento-migration-forecast/compare/v0.3.2...v0.3.3) (2026-12-21)
+
+
+### Bug Fixes
+
+* align the forecast with measured DDL behaviour ([8e9f4f5](https://github.com/byte8io/magento-migration-forecast/commit/8e9f4f54b855141145d597e47ce779c4dd7cc505))
+
+
+### Documentation
+
+* fix the Orbit link and add the author homepage ([c8d9f59](https://github.com/byte8io/magento-migration-forecast/commit/c8d9f59d2a9907f699eead25949352b61b57933c))
+
 ## [0.3.2](https://github.com/byte8io/magento-migration-forecast/compare/v0.3.1...v0.3.2) (2026-10-10)
 
 
