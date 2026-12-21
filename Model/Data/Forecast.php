@@ -19,7 +19,8 @@ class Forecast
 
     /**
      * @param SchemaChange[] $schemaChanges
-     * @param array<string, array{rows: int|null, bytes: int|null, est_secs: float, blocks_writes: bool}> $tables
+     * @param array<string, array{rows: int|null, bytes: int|null, data_bytes: int|null, est_secs: float,
+     *     blocks_writes: bool}> $tables
      * @param string[] $dataPatches Pending data patch classes (cost unknown).
      * @param string[] $schemaPatches Pending schema patch classes (cost unknown).
      * @param string[] $legacyScripts Modules whose Install/Upgrade scripts will run.

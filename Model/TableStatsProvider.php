@@ -28,7 +28,8 @@ class TableStatsProvider
 
     /**
      * @param array<string, string[]> $tablesByResource resource name => table names
-     * @return array<string, array{rows: int, bytes: int, collation: string, row_format: string}> keyed by table name
+     * @return array<string, array{rows: int, bytes: int, data_bytes: int|null, collation: string,
+     *     row_format: string}> keyed by table name; data_bytes is the rows without secondary indexes
      */
     public function getStats(array $tablesByResource): array
     {
@@ -43,7 +44,8 @@ class TableStatsProvider
                 );
                 $rows = $connection->fetchAll(
                     'SELECT TABLE_NAME AS name, TABLE_ROWS AS row_count,'
-                    . ' DATA_LENGTH + INDEX_LENGTH AS bytes, TABLE_COLLATION AS collation,'
+                    . ' DATA_LENGTH + INDEX_LENGTH AS bytes, DATA_LENGTH AS data_bytes,'
+                    . ' TABLE_COLLATION AS collation,'
                     . ' ROW_FORMAT AS row_format'
                     . ' FROM information_schema.TABLES'
                     . ' WHERE TABLE_SCHEMA = DATABASE() AND '
@@ -56,6 +58,7 @@ class TableStatsProvider
                 $stats[(string) $row['name']] = [
                     'rows' => (int) $row['row_count'],
                     'bytes' => (int) $row['bytes'],
+                    'data_bytes' => $row['data_bytes'] === null ? null : (int) $row['data_bytes'],
                     'collation' => (string) $row['collation'],
                     'row_format' => (string) $row['row_format'],
                 ];

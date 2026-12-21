@@ -27,7 +27,8 @@ class ForecastRenderer
     {
         if ($forecast->schemaChanges) {
             $table = new Table($output);
-            $table->setHeaders(['Table', 'Change', 'Name', 'Algorithm', 'Impact', 'Rows', 'Est.']);
+            $table->setHeaders(['Table', 'Change', 'Name', 'Algorithm', 'Impact', 'Rows', 'Data', 'Est.']);
+            $anyMerged = false;
             foreach ($forecast->schemaChanges as $change) {
                 $table->addRow([
                     $change->table,
@@ -36,10 +37,18 @@ class ForecastRenderer
                     strtoupper($change->algorithm),
                     $change->blocksWrites ? '<error>blocking</error>' : $change->getImpact(),
                     $this->formatRows($change),
-                    $change->rowScaled ? '~' . $this->formatSeconds($change->estSeconds) : '-',
+                    $change->dataBytes === null ? '-' : $this->formatBytes($change->dataBytes),
+                    $this->formatEstimate($change),
                 ]);
+                $anyMerged = $anyMerged || $change->merged;
             }
             $table->render();
+            if ($anyMerged) {
+                $output->writeln(
+                    '  <comment>merged: done by the same ALTER TABLE that rewrites the table; no time of its own.'
+                    . '</comment>'
+                );
+            }
 
             $notes = [];
             foreach ($forecast->schemaChanges as $change) {
@@ -93,6 +102,35 @@ class ForecastRenderer
 
         // A table that does not exist yet has no size to report; anything else is a failed lookup.
         return $change->kind === SchemaChange::KIND_NEW_TABLE ? '-' : '?';
+    }
+
+    /**
+     * @param SchemaChange $change
+     * @return string
+     */
+    private function formatEstimate(SchemaChange $change): string
+    {
+        if ($change->merged) {
+            return 'merged';
+        }
+
+        return $change->rowScaled ? '~' . $this->formatSeconds($change->estSeconds) : '-';
+    }
+
+    /**
+     * @param int $bytes
+     * @return string
+     */
+    private function formatBytes(int $bytes): string
+    {
+        $megabytes = $bytes / 1048576;
+        if ($megabytes < 1) {
+            return '<1 MB';
+        }
+
+        return $megabytes >= 1024
+            ? sprintf('%.1f GB', $megabytes / 1024)
+            : sprintf('%d MB', (int) round($megabytes));
     }
 
     /**

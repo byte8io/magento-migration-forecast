@@ -19,10 +19,12 @@ use Byte8\MigrationForecast\Model\Data\SchemaChange;
  * | add column                          | INSTANT   | no      | yes               |
  * | add auto-increment column           | INPLACE   | yes     | no                |
  * | drop column                         | INPLACE   | yes     | yes               |
- * | drop unindexed column (MariaDB)     | INSTANT   | no      | yes               |
+ * | drop unindexed column, newer server | INSTANT   | no      | yes               |
  * | modify column: comment / default    | metadata  | no      | yes               |
  * | modify column: extend VARCHAR       | INPLACE   | no      | yes               |
- * | modify column: nullability          | INPLACE   | yes     | yes               |
+ * | modify column: to NULL              | INPLACE   | yes     | yes               |
+ * | modify column: to NOT NULL, MariaDB | INPLACE   | yes     | yes               |
+ * | modify column: to NOT NULL, MySQL   | COPY      | yes     | no                |
  * | modify column: anything else        | COPY      | yes     | no                |
  * | add index / unique                  | INPLACE   | no      | yes               |
  * | add foreign key, index exists       | metadata  | no      | yes               |
@@ -34,15 +36,24 @@ use Byte8\MigrationForecast\Model\Data\SchemaChange;
  * | table engine / charset / resource   | COPY      | yes     | no                |
  * | any rebuild of a FULLTEXT table     | COPY      | yes     | no                |
  *
- * Where MySQL's behaviour depends on something not known here (server
- * version, whether a dropped column is indexed), the slower class wins: the
- * forecast is meant to be an upper bound, never a promise it can't keep.
+ * "Newer server" is MariaDB 10.4+ or MySQL 8.0.29+. A nullability change is
+ * in place on MariaDB 10.4+ both ways and on MySQL towards NULL only: MySQL
+ * makes a column NOT NULL in place only under a strict SQL mode, and Magento
+ * runs schema setup with SQL_MODE='NO_AUTO_VALUE_ON_ZERO'.
+ *
+ * The MariaDB rows were measured (MariaDB 11.4, 2,000,000-row tables); the
+ * MySQL rows follow its manual. Where the answer depends on something not
+ * known here (server version, whether a dropped column is indexed), the slower
+ * class wins.
  */
 class Classifier
 {
     private const VARCHAR_SINGLE_LENGTH_BYTE_MAX = 255;
-    private const MARIADB_INSTANT_DROP_MIN_VERSION = '10.4.0';
+    private const FAMILY_MARIADB = 'mariadb';
+    private const FAMILY_MYSQL = 'mysql';
+    private const MARIADB_INSTANT_MIN_VERSION = '10.4.0';
     private const MARIADB_INSTANT_DROP_ALLOWED = 'add_drop_reorder';
+    private const MYSQL_INSTANT_DROP_MIN_VERSION = '8.0.29';
 
     /**
      * @param string $table
@@ -139,35 +150,71 @@ class Classifier
      */
     private function dropColumn(array $context): array
     {
-        if ($this->canDropColumnInstantly($context)) {
-            return [SchemaChange::ALGORITHM_INSTANT, false, false, false, 'INSTANT on MariaDB 10.4+.'];
+        $server = $this->instantDropServer($context);
+        if ($server !== null) {
+            return [SchemaChange::ALGORITHM_INSTANT, false, false, false, 'INSTANT on ' . $server . '.'];
         }
 
-        return $this->inplaceRebuild('Table rebuild. INSTANT on MySQL 8.0.29+ when the column is not indexed.');
+        return $this->inplaceRebuild('Table rebuild.');
     }
 
     /**
-     * MariaDB 10.4+ drops a column instantly unless it is indexed, the table has
-     * a FULLTEXT index or is ROW_FORMAT=COMPRESSED, or the server disallows it.
-     * Anything unknown counts against: the rebuild remains the upper bound.
+     * MariaDB 10.4+ and MySQL 8.0.29+ drop a column instantly unless it is
+     * indexed, the table has a FULLTEXT index or is ROW_FORMAT=COMPRESSED, or
+     * (MariaDB) the server disallows it. Anything unknown counts against.
      *
      * @param array<string, mixed> $context
-     * @return bool
+     * @return string|null The server line that allows it, or null when the table is rebuilt.
      */
-    private function canDropColumnInstantly(array $context): bool
+    private function instantDropServer(array $context): ?string
     {
-        if (!preg_match('/(\d+\.\d+\.\d+)-MariaDB/i', (string) ($context['server_version'] ?? ''), $version)
-            || version_compare($version[1], self::MARIADB_INSTANT_DROP_MIN_VERSION, '<')
-        ) {
-            return false;
-        }
         $rowFormat = strtolower((string) ($context['row_format'] ?? ''));
+        if (($context['column_indexed'] ?? true) !== false
+            || !empty($context['table_has_fulltext'])
+            || $rowFormat === ''
+            || $rowFormat === 'compressed'
+        ) {
+            return null;
+        }
 
-        return ($context['column_indexed'] ?? true) === false
-            && empty($context['table_has_fulltext'])
-            && $rowFormat !== ''
-            && $rowFormat !== 'compressed'
-            && ($context['instant_column_allowed'] ?? null) === self::MARIADB_INSTANT_DROP_ALLOWED;
+        [$family, $version] = $this->server($context);
+        if ($family === self::FAMILY_MARIADB) {
+            return version_compare($version, self::MARIADB_INSTANT_MIN_VERSION, '>=')
+                && ($context['instant_column_allowed'] ?? null) === self::MARIADB_INSTANT_DROP_ALLOWED
+                ? 'MariaDB 10.4+'
+                : null;
+        }
+
+        return $family === self::FAMILY_MYSQL
+            && version_compare($version, self::MYSQL_INSTANT_DROP_MIN_VERSION, '>=')
+            ? 'MySQL 8.0.29+'
+            : null;
+    }
+
+    /**
+     * Server family and version from SELECT VERSION().
+     *
+     * Reads "11.4.10-MariaDB-ubu2404", "5.5.5-10.6.12-MariaDB" (old replication
+     * prefix), "8.0.36" and "8.0.36-28" (Percona). Aurora MySQL reports
+     * "8.0.mysql_aurora.3.05.2", which reads as MySQL 8.0.0: nothing that needs
+     * a later patch release is assumed there.
+     *
+     * @param array<string, mixed> $context
+     * @return array{string, string} Family ("" when unknown) and "major.minor.patch".
+     */
+    private function server(array $context): array
+    {
+        $reported = trim((string) ($context['server_version'] ?? ''));
+        if (preg_match('/(\d+\.\d+\.\d+)-MariaDB/i', $reported, $version)) {
+            return [self::FAMILY_MARIADB, $version[1]];
+        }
+        if (stripos($reported, 'mariadb') === false
+            && preg_match('/^(\d+)\.(\d+)(?:\.(\d+))?/', $reported, $version)
+        ) {
+            return [self::FAMILY_MYSQL, sprintf('%d.%d.%d', $version[1], $version[2], $version[3] ?? 0)];
+        }
+
+        return ['', ''];
     }
 
     /**
@@ -226,10 +273,48 @@ class Classifier
             return [SchemaChange::ALGORITHM_INPLACE, false, false, false, 'VARCHAR extended in place.'];
         }
         if (!array_diff($changed, ['comment', 'default', 'nullable'])) {
-            return $this->inplaceRebuild($label);
+            return $this->nullability($context, $label);
         }
 
         return $this->copy($label);
+    }
+
+    /**
+     * A column changing between NULL and NOT NULL.
+     *
+     * MariaDB 10.4+ rebuilds the table in place both ways (measured on 11.4).
+     * MySQL does so towards NULL; towards NOT NULL it needs a strict SQL mode,
+     * which setup:upgrade does not run with, so the table is copied. An
+     * unknown server keeps the copy both ways.
+     *
+     * @param array<string, mixed> $context
+     * @param string $label
+     * @return array{string, bool, bool, bool, string}
+     */
+    private function nullability(array $context, string $label): array
+    {
+        $old = (array) ($context['old'] ?? []);
+        $new = (array) ($context['new'] ?? []);
+        // Absent means nullable, Magento's default; the readers report it as a bool or a string.
+        $nullable = static fn (array $params): bool => !array_key_exists('nullable', $params)
+            || $params['nullable'] === null
+            || filter_var($params['nullable'], FILTER_VALIDATE_BOOLEAN);
+        $toNotNull = $nullable($old) && !$nullable($new);
+
+        [$family, $version] = $this->server($context);
+        if ($family === self::FAMILY_MARIADB) {
+            return version_compare($version, self::MARIADB_INSTANT_MIN_VERSION, '>=')
+                ? $this->inplaceRebuild($label)
+                : $this->copy($label);
+        }
+        if ($family === self::FAMILY_MYSQL) {
+            return $toNotNull
+                ? $this->copy($label . ' MySQL makes a column NOT NULL in place only under a strict SQL mode,'
+                    . ' which setup:upgrade does not use.')
+                : $this->inplaceRebuild($label);
+        }
+
+        return $this->copy($label . ' Server version unknown; assumed a table copy.');
     }
 
     /**

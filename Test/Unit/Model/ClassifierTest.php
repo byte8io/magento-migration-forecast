@@ -58,6 +58,10 @@ class ClassifierTest extends TestCase
             'row_format' => 'Dynamic',
             'column_indexed' => false,
         ];
+        $mysqlDrop = ['server_version' => '8.0.36', 'row_format' => 'Dynamic', 'column_indexed' => false];
+        $mariaDb = ['server_version' => '11.4.10-MariaDB-ubu2404'];
+        $toNull = ['old' => $int, 'new' => ['nullable' => true] + $int];
+        $toNotNull = ['old' => ['nullable' => true] + $int, 'new' => $int];
 
         return [
             'new table' => [SchemaChange::KIND_NEW_TABLE, [], 'metadata', false, false, false],
@@ -83,10 +87,54 @@ class ClassifierTest extends TestCase
                 ['server_version' => '10.3.39-MariaDB'] + $mariaDbDrop,
                 'inplace', true, true, false,
             ],
-            'drop column: MySQL 8 is still costed as a rebuild' => [
+            'drop column: MySQL 8.4' => [
+                SchemaChange::KIND_DROP_COLUMN, ['server_version' => '8.4.3'] + $mysqlDrop, 'instant', false, false, false,
+            ],
+            'drop column: MySQL 8.0.29' => [
+                SchemaChange::KIND_DROP_COLUMN, ['server_version' => '8.0.29'] + $mysqlDrop, 'instant', false, false, false,
+            ],
+            'drop column: Percona 8.0.36' => [
                 SchemaChange::KIND_DROP_COLUMN,
-                ['server_version' => '8.4.3'] + $mariaDbDrop,
+                ['server_version' => '8.0.36-28'] + $mysqlDrop,
+                'instant', false, false, false,
+            ],
+            'drop column: MySQL 8.0.28' => [
+                SchemaChange::KIND_DROP_COLUMN,
+                ['server_version' => '8.0.28-19'] + $mysqlDrop,
                 'inplace', true, true, false,
+            ],
+            'drop column: MySQL 5.7' => [
+                SchemaChange::KIND_DROP_COLUMN, ['server_version' => '5.7.44'] + $mysqlDrop, 'inplace', true, true, false,
+            ],
+            'drop column: Aurora reads as MySQL 8.0.0' => [
+                SchemaChange::KIND_DROP_COLUMN,
+                ['server_version' => '8.0.mysql_aurora.3.05.2'] + $mysqlDrop,
+                'inplace', true, true, false,
+            ],
+            'drop column: MySQL, indexed' => [
+                SchemaChange::KIND_DROP_COLUMN,
+                ['column_indexed' => true] + $mysqlDrop,
+                'inplace', true, true, false,
+            ],
+            'drop column: MySQL, compressed' => [
+                SchemaChange::KIND_DROP_COLUMN,
+                ['row_format' => 'Compressed'] + $mysqlDrop,
+                'inplace', true, true, false,
+            ],
+            'drop column: MySQL, fulltext table' => [
+                SchemaChange::KIND_DROP_COLUMN,
+                ['table_has_fulltext' => true] + $mysqlDrop,
+                'copy', true, true, true,
+            ],
+            'drop column: server unknown' => [
+                SchemaChange::KIND_DROP_COLUMN,
+                ['server_version' => 'unknown'] + $mysqlDrop,
+                'inplace', true, true, false,
+            ],
+            'drop column: MariaDB behind the old replication prefix' => [
+                SchemaChange::KIND_DROP_COLUMN,
+                ['server_version' => '5.5.5-10.6.12-MariaDB-1:10.6.12+maria~ubu2004'] + $mariaDbDrop,
+                'instant', false, false, false,
             ],
             'drop column: MariaDB, indexed' => [
                 SchemaChange::KIND_DROP_COLUMN,
@@ -190,10 +238,70 @@ class ClassifierTest extends TestCase
                 ['old' => $varchar(255), 'new' => $varchar(128), 'bytes_per_char' => 4],
                 'copy', true, true, true,
             ],
-            'modify column: nullability' => [
+            'modify column: to NULL on MariaDB' => [
+                SchemaChange::KIND_MODIFY_COLUMN, $toNull + $mariaDb, 'inplace', true, true, false,
+            ],
+            'modify column: to NOT NULL on MariaDB' => [
+                SchemaChange::KIND_MODIFY_COLUMN, $toNotNull + $mariaDb, 'inplace', true, true, false,
+            ],
+            'modify column: nullability on MariaDB 10.3' => [
                 SchemaChange::KIND_MODIFY_COLUMN,
-                ['old' => $int, 'new' => ['nullable' => true] + $int],
+                $toNull + ['server_version' => '10.3.39-MariaDB'],
+                'copy', true, true, true,
+            ],
+            'modify column: to NULL on MySQL' => [
+                SchemaChange::KIND_MODIFY_COLUMN,
+                $toNull + ['server_version' => '8.0.36'],
                 'inplace', true, true, false,
+            ],
+            'modify column: to NOT NULL on MySQL' => [
+                SchemaChange::KIND_MODIFY_COLUMN,
+                $toNotNull + ['server_version' => '8.0.36'],
+                'copy', true, true, true,
+            ],
+            'modify column: to NOT NULL on MySQL, nullability read as strings' => [
+                SchemaChange::KIND_MODIFY_COLUMN,
+                [
+                    'old' => ['nullable' => 'true'] + $int,
+                    'new' => ['nullable' => 'false'] + $int,
+                    'server_version' => '8.0.36',
+                ],
+                'copy', true, true, true,
+            ],
+            'modify column: to NULL on MySQL, nullability read as strings' => [
+                SchemaChange::KIND_MODIFY_COLUMN,
+                [
+                    'old' => ['nullable' => 'false'] + $int,
+                    'new' => ['nullable' => 'true'] + $int,
+                    'server_version' => '8.0.36',
+                ],
+                'inplace', true, true, false,
+            ],
+            'modify column: to NULL on Percona' => [
+                SchemaChange::KIND_MODIFY_COLUMN,
+                $toNull + ['server_version' => '8.0.36-28'],
+                'inplace', true, true, false,
+            ],
+            'modify column: to NOT NULL on Aurora' => [
+                SchemaChange::KIND_MODIFY_COLUMN,
+                $toNotNull + ['server_version' => '8.0.mysql_aurora.3.05.2'],
+                'copy', true, true, true,
+            ],
+            'modify column: to NULL, server unknown' => [
+                SchemaChange::KIND_MODIFY_COLUMN, $toNull, 'copy', true, true, true,
+            ],
+            'modify column: to NOT NULL, server unknown' => [
+                SchemaChange::KIND_MODIFY_COLUMN, $toNotNull, 'copy', true, true, true,
+            ],
+            'modify column: nullability and default on MariaDB' => [
+                SchemaChange::KIND_MODIFY_COLUMN,
+                ['old' => $int, 'new' => ['nullable' => true, 'default' => null] + $int] + $mariaDb,
+                'inplace', true, true, false,
+            ],
+            'modify column: to NULL on a fulltext table' => [
+                SchemaChange::KIND_MODIFY_COLUMN,
+                $toNull + $mariaDb + ['table_has_fulltext' => true],
+                'copy', true, true, true,
             ],
             'modify column: type' => [
                 SchemaChange::KIND_MODIFY_COLUMN,

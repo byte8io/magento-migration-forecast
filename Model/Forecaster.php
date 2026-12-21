@@ -46,23 +46,22 @@ class Forecaster
     }
 
     /**
-     * @param float|null $inplaceRowsPerSec Override the in-place throughput for this host.
-     * @param float|null $copyRowsPerSec Override the table-copy throughput for this host.
+     * @param float|null $indexRowsPerSec This host's index-build rate, in rows per second.
+     * @param float|null $copyRowsPerSec This host's table-copy rate, in rows per second.
+     * @param float|null $copyMbPerSec This host's table-copy rate, in megabytes of table data per second.
      * @return Forecast
      */
-    public function forecast(?float $inplaceRowsPerSec = null, ?float $copyRowsPerSec = null): Forecast
-    {
-        $costModel = $this->costModel->withRates(
-            $inplaceRowsPerSec ?? CostModel::DEFAULT_INPLACE_ROWS_PER_SEC,
-            $copyRowsPerSec ?? CostModel::DEFAULT_COPY_ROWS_PER_SEC
-        );
+    public function forecast(
+        ?float $indexRowsPerSec = null,
+        ?float $copyRowsPerSec = null,
+        ?float $copyMbPerSec = null
+    ): Forecast {
+        $costModel = $this->costModel->withRates($indexRowsPerSec, $copyRowsPerSec, $copyMbPerSec);
 
         $pending = $this->changeCollector->collect();
         $stats = $this->tableStatsProvider->getStats($this->groupExistingTables($pending));
 
-        $changes = [];
         $byTable = [];
-        $anyRowsUnknown = false;
         $serverInfo = [];
         foreach ($pending as $item) {
             $tableStats = $stats[$item['table']] ?? null;
@@ -74,18 +73,26 @@ class Forecaster
 
             $change = $costModel->cost(
                 $this->classifier->classify($item['table'], $item['kind'], $item['name'], $context),
-                $tableStats['rows'] ?? null
+                $tableStats['rows'] ?? null,
+                $tableStats['data_bytes'] ?? null
             );
-            $anyRowsUnknown = $anyRowsUnknown || ($change->rowScaled && $change->rows === null);
-            $changes[] = $change;
             $byTable[$change->table][] = $change;
         }
 
+        $changes = [];
         $tables = [];
         $ddlSeconds = 0.0;
         $blockingSeconds = 0.0;
+        $anyRowsUnknown = false;
         foreach ($byTable as $table => $tableChanges) {
-            $seconds = $costModel->tableSeconds($tableChanges);
+            // One ALTER TABLE per table: a rewrite absorbs the other rewrites and the new indexes.
+            $tableChanges = $costModel->mergeTable($tableChanges);
+            $seconds = 0.0;
+            foreach ($tableChanges as $change) {
+                $seconds += $change->estSeconds;
+                $anyRowsUnknown = $anyRowsUnknown || ($change->rowScaled && $change->rows === null);
+                $changes[] = $change;
+            }
             $blocks = (bool) array_filter(
                 $tableChanges,
                 static fn (SchemaChange $change): bool => $change->blocksWrites
@@ -95,6 +102,7 @@ class Forecaster
             $tables[$table] = [
                 'rows' => $stats[$table]['rows'] ?? null,
                 'bytes' => $stats[$table]['bytes'] ?? null,
+                'data_bytes' => $stats[$table]['data_bytes'] ?? null,
                 'est_secs' => round($seconds, 1),
                 'blocks_writes' => $blocks,
             ];
@@ -106,14 +114,13 @@ class Forecaster
         [$warnings, $schemaUnseen] = $this->getNewModuleWarnings();
 
         // Confidence describes the DDL figure only. Pending patches are listed, not costed,
-        // and do not drag it down; DDL the diff could not see does.
-        if ($schemaUnseen) {
-            $confidence = Forecast::CONFIDENCE_LOW;
-        } elseif ($anyRowsUnknown) {
-            $confidence = Forecast::CONFIDENCE_MEDIUM;
-        } else {
-            $confidence = Forecast::CONFIDENCE_HIGH;
-        }
+        // and do not drag it down; DDL the diff could not see does, and so does row-sized
+        // work costed at rates nobody measured on this host.
+        $confidence = $costModel->confidence(
+            $schemaUnseen,
+            $anyRowsUnknown,
+            $costModel->unmeasuredSeconds($changes)
+        );
 
         return new Forecast(
             $changes,

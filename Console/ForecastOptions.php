@@ -25,6 +25,7 @@ class ForecastOptions
     public const FAIL_ON_UNCOSTED = 'fail-on-uncosted';
     public const INPLACE_RATE = 'inplace-rate';
     public const COPY_RATE = 'copy-rate';
+    public const COPY_MB_RATE = 'copy-mb-rate';
 
     /**
      * @param Gate $gate
@@ -63,15 +64,29 @@ class ForecastOptions
                 self::INPLACE_RATE,
                 null,
                 InputOption::VALUE_REQUIRED,
-                'Rows per second this host manages for in-place DDL (index builds, online rebuilds).',
-                (string) (int) CostModel::DEFAULT_INPLACE_ROWS_PER_SEC
+                sprintf(
+                    'Rows per second this host manages for an index build. Default %d.',
+                    CostModel::DEFAULT_INDEX_ROWS_PER_SEC
+                )
             ),
             new InputOption(
                 self::COPY_RATE,
                 null,
                 InputOption::VALUE_REQUIRED,
-                'Rows per second this host manages for table-copy DDL.',
-                (string) (int) CostModel::DEFAULT_COPY_ROWS_PER_SEC
+                sprintf(
+                    'Rows per second this host manages for a table copy, on top of --%s. Default %d.',
+                    self::COPY_MB_RATE,
+                    CostModel::DEFAULT_COPY_ROWS_PER_SEC
+                )
+            ),
+            new InputOption(
+                self::COPY_MB_RATE,
+                null,
+                InputOption::VALUE_REQUIRED,
+                sprintf(
+                    'Megabytes of table data per second this host manages for a table copy. Default %d.',
+                    CostModel::DEFAULT_COPY_MB_PER_SEC
+                )
             ),
         ];
     }
@@ -84,9 +99,22 @@ class ForecastOptions
     public function forecast(Forecaster $forecaster, InputInterface $input): Forecast
     {
         return $forecaster->forecast(
-            (float) $input->getOption(self::INPLACE_RATE),
-            (float) $input->getOption(self::COPY_RATE)
+            $this->rate($input, self::INPLACE_RATE),
+            $this->rate($input, self::COPY_RATE),
+            $this->rate($input, self::COPY_MB_RATE)
         );
+    }
+
+    /**
+     * @param InputInterface $input
+     * @param string $option
+     * @return float|null Null when the option was not given: the default rate applies.
+     */
+    private function rate(InputInterface $input, string $option): ?float
+    {
+        $value = $input->getOption($option);
+
+        return $value === null || $value === '' ? null : (float) $value;
     }
 
     /**

@@ -17,21 +17,22 @@ Example output (illustrative figures):
 
 ```
 $ bin/magento setup:db:forecast
-+------------------+----------------+-------------------------------+-----------+----------+-----------+------+
-| Table            | Change         | Name                          | Algorithm | Impact   | Rows      | Est. |
-+------------------+----------------+-------------------------------+-----------+----------+-----------+------+
-| sales_order_item | modify column  | sku                           | COPY      | blocking | 2,100,000 | ~42s |
-| sales_order_item | add column     | fixture_note                  | INSTANT   | instant  | 2,100,000 | -    |
-| sales_order_item | add index      | SALES_ORDER_ITEM_FIXTURE_NOTE | INPLACE   | online   | 2,100,000 | ~21s |
-| sales_order_grid | add column     | fixture_tag                   | INPLACE   | blocking | 1,400,000 | ~14s |
-+------------------+----------------+-------------------------------+-----------+----------+-----------+------+
++------------------+---------------+-------------------------------+-----------+----------+-----------+--------+--------+
+| Table            | Change        | Name                          | Algorithm | Impact   | Rows      | Data   | Est.   |
++------------------+---------------+-------------------------------+-----------+----------+-----------+--------+--------+
+| sales_order_item | modify column | sku                           | COPY      | blocking | 2,100,000 | 600 MB | ~41s   |
+| sales_order_item | add column    | fixture_note                  | INSTANT   | instant  | 2,100,000 | -      | -      |
+| sales_order_item | add index     | SALES_ORDER_ITEM_FIXTURE_NOTE | INPLACE   | online   | 2,100,000 | -      | merged |
+| sales_order_grid | add column    | fixture_tag                   | COPY      | blocking | 1,400,000 | 400 MB | ~27s   |
++------------------+---------------+-------------------------------+-----------+----------+-----------+--------+--------+
+  merged: done by the same ALTER TABLE that rewrites the table; no time of its own.
   sales_order_item sku: Changed: length.
   sales_order_grid fixture_tag: INSTANT is unavailable on tables with a FULLTEXT index. ...
 
 Pending data patches (not costed): 1
   - Acme\Widget\Setup\Patch\Data\SeedWidgets
 
-DDL forecast: 2 blocking, 1 instant, 1 online; ~81s, ~78s write-blocking (confidence: high).
+DDL forecast: 2 blocking, 1 instant, 1 online; ~71s, ~68s write-blocking (confidence: medium).
 Plus 1 data patch not costed.
 ```
 
@@ -67,7 +68,7 @@ licence key, no telemetry and no network call of any kind.
 | Adobe Commerce | 2.4.4 – 2.4.9 | Same framework line; not run in CI |
 | **PHP** | 8.1 – 8.5 | Unit tests in CI on every version |
 | **MySQL** | 8.4 | CI database. The classification follows MySQL 8's online-DDL rules, so 8.0 behaves the same except where noted under Limits |
-| MariaDB | 10.6 | Developed and benchmarked against it. Instant column drops are detected on 10.4+; the rest of the matrix is MySQL's, so treat the class as an approximation |
+| MariaDB | 10.6, 11.4 | Developed on 10.6. The cost rates and the MariaDB rows of the matrix (instant column drops, nullability changes) were measured on 11.4; the rest of the matrix is MySQL's, so treat the class as an approximation |
 
 On Mage-OS the requirement on `magento/framework` is satisfied by
 `mage-os/framework`, so `composer require` works unchanged — no patches, no
@@ -89,8 +90,9 @@ bin/magento setup:db:forecast
 | `--max-seconds=N` | Exit `1` when the predicted DDL duration exceeds `N` seconds. |
 | `--max-blocking-seconds=N` | Exit `1` when the write-blocking part exceeds `N` seconds. |
 | `--fail-on-uncosted` | Exit `1` when any patch or setup script is pending, because its cost is unknown. |
-| `--inplace-rate=N` | Rows per second your host manages for in-place DDL. Default `100000`. |
-| `--copy-rate=N` | Rows per second your host manages for table-copy DDL. Default `50000`. |
+| `--inplace-rate=N` | Rows per second your host manages for an index build. Default `200000`. |
+| `--copy-rate=N` | Rows per second your host manages for a table copy, on top of `--copy-mb-rate`. Default `200000`. |
+| `--copy-mb-rate=N` | Megabytes of table data per second your host manages for a table copy. Default `20`. |
 
 | Exit code | Meaning |
 |---|---|
@@ -129,7 +131,7 @@ bin/magento setup:guarded-upgrade --keep-generated --max-blocking-seconds=10
 | `--max-seconds=N` | Do not run `setup:upgrade` when the predicted DDL duration exceeds `N` seconds. |
 | `--max-blocking-seconds=N` | Do not run `setup:upgrade` when the write-blocking part exceeds `N` seconds. |
 | `--fail-on-uncosted` | Do not run `setup:upgrade` when any patch or setup script is pending. |
-| `--inplace-rate=N`, `--copy-rate=N` | Host throughput, as for `setup:db:forecast`. |
+| `--inplace-rate=N`, `--copy-rate=N`, `--copy-mb-rate=N` | Host rates, as for `setup:db:forecast`. |
 | `-y`, `--yes` | Do not ask for confirmation at a terminal. |
 | `--keep-generated` | Passed through to `setup:upgrade`. |
 
@@ -171,8 +173,8 @@ workflow — because the forecast needs the live database.
 | `confidence` | string | `high`, `medium` or `low` — how far the DDL figure can be trusted (see [Confidence](#confidence)). |
 | `uncosted` | int | Number of pending patches and setup scripts, which are listed but not costed. |
 | `summary` | string | The one-line summary shown at the end of the text output. |
-| `schema_changes` | array | One entry per pending change: `table`, `kind`, `name`, `algorithm` (`metadata`, `instant`, `inplace`, `copy`), `impact` (`metadata`, `instant`, `online`, `blocking`), `rebuilds_table`, `blocks_writes`, `rows` (null when unknown), `est_secs`, `note`. |
-| `tables` | object | Per affected table: `rows`, `bytes`, `est_secs`, `blocks_writes`. |
+| `schema_changes` | array | One entry per pending change: `table`, `kind`, `name`, `algorithm` (`metadata`, `instant`, `inplace`, `copy`), `impact` (`metadata`, `instant`, `online`, `blocking`), `rebuilds_table`, `blocks_writes`, `rows` (null when unknown), `data_bytes` (table data size, set when the change rewrites the table), `est_secs`, `merged` (true when the same `ALTER TABLE` already rewrites the table for another change; `est_secs` is then 0), `note`. |
+| `tables` | object | Per affected table: `rows`, `bytes` (data plus indexes), `data_bytes` (data only), `est_secs`, `blocks_writes`. |
 | `data_patches`, `schema_patches` | array | Class names of patches not yet applied. |
 | `legacy_scripts` | array | Modules whose `Install`/`Upgrade` scripts will run. |
 | `warnings` | array | Anything that makes the forecast incomplete, such as a module not yet in `app/etc/config.php`. |
@@ -196,10 +198,12 @@ workflow — because the forecast needs the live database.
    | Add column | INSTANT | no | allowed |
    | Add auto-increment column | INPLACE | yes | **blocked** |
    | Drop column | INPLACE | yes | allowed |
-   | Drop unindexed column on MariaDB 10.4+ | INSTANT | no | allowed |
+   | Drop unindexed column on MariaDB 10.4+ or MySQL 8.0.29+ | INSTANT | no | allowed |
    | Modify column: comment or default | metadata | no | allowed |
    | Modify column: extend `VARCHAR` within the same length-byte class | INPLACE | no | allowed |
-   | Modify column: nullability | INPLACE | yes | allowed |
+   | Modify column: to `NULL` (MariaDB 10.4+, MySQL) | INPLACE | yes | allowed |
+   | Modify column: to `NOT NULL` on MariaDB 10.4+ | INPLACE | yes | allowed |
+   | Modify column: to `NOT NULL` on MySQL | COPY | yes | **blocked** |
    | Modify column: anything else (type, shrink, unsigned…) | COPY | yes | **blocked** |
    | Add index / unique | INPLACE | no | allowed |
    | Add foreign key, supporting index exists | metadata | no | allowed |
@@ -211,9 +215,27 @@ workflow — because the forecast needs the live database.
    | Table engine / charset / resource | COPY | yes | **blocked** |
    | Any rebuild of a table that has a FULLTEXT index | COPY | yes | **blocked** |
 
-3. **Row-scaled operations are costed** from `information_schema` row counts
-   and a throughput per class. Magento folds all changes to one table into a
-   single `ALTER`, so a table is rebuilt once however many changes force it.
+   MySQL makes a column `NOT NULL` in place only under a strict SQL mode, and
+   Magento runs schema setup with `SQL_MODE='NO_AUTO_VALUE_ON_ZERO'`, so there
+   it is a table copy. When the server version cannot be read, or the server
+   is older than MariaDB 10.4, a nullability change is costed as a copy both
+   ways.
+
+3. **Row-scaled operations are costed** from the table's size in
+   `information_schema`:
+
+   | Work | Seconds |
+   |---|---|
+   | Table copy | rows ÷ `--copy-rate` + data MB ÷ `--copy-mb-rate` |
+   | In-place rebuild | 40% of a copy of the same table |
+   | Index build | rows ÷ `--inplace-rate` |
+
+   A copy grows with the data size as well as the row count: on the host the
+   rates were measured on, the same 2,000,000 rows copied in 10 s at 249 MB
+   and in 29 s at 984 MB. Magento sends all changes to one table as a single
+   `ALTER TABLE`, so a table is rewritten once however many changes force it,
+   and that rewrite builds the new indexes too. The heaviest rewrite is
+   costed; the others show as `merged`.
 4. **What cannot be costed is listed, not guessed.** Pending data patches,
    schema patches and legacy `Install`/`Upgrade` scripts are arbitrary PHP. They
    are named beside the DDL forecast and never folded into it: the seconds you
@@ -227,8 +249,8 @@ the patch is reported on its own line for you to judge.
 
 | Level | Meaning |
 |---|---|
-| `high` | Every affected table's size was read. |
-| `medium` | Some table sizes could not be read; class defaults were used. |
+| `high` | Every affected table's size was read, and the row-sized work is under 5 seconds or was costed at rates you gave for this host. |
+| `medium` | 5 seconds or more of row-sized work was costed at the default rates, or some table sizes could not be read and class defaults were used. |
 | `low` | A module not yet in `app/etc/config.php` ships a `db_schema.xml` the diff cannot see, so DDL is missing from the figure. |
 
 Use `--fail-on-uncosted` if you would rather stop a pipeline whenever a patch
@@ -236,21 +258,33 @@ is pending than review it by eye.
 
 ## Limits
 
-- **It is an estimate.** Row counts for InnoDB are approximate and the default
-  throughputs are conservative guesses for mid-range hosting. Time one real
-  `ALTER` on your host and pass `--inplace-rate` / `--copy-rate`.
+- **It is an estimate.** Table sizes for InnoDB are approximate, and MySQL 8
+  caches them for up to a day (`information_schema_stats_expiry`), so they can
+  be stale after a bulk load. The default rates are half the speed of the one
+  host they were measured on (MariaDB 11.4, 2,000,000-row tables): a margin,
+  not a measurement of your host. Time one real `ALTER` on your host and pass
+  your own rates: if a copy took half the forecast, double `--copy-rate` and
+  `--copy-mb-rate`.
 - **It forecasts DDL time, not total upgrade time.** Most of a `setup:upgrade`
   is not DDL. Framework DDL outside the declarative schema (recurring scripts,
   indexer replica tables) also runs on every upgrade and is not counted.
-- **When in doubt it assumes the slower class.** On MySQL, a dropped column is
-  costed as a rebuild although 8.0.29+ can often do it instantly.
+- **When in doubt it assumes the slower class.** A dropped column is instant
+  only when the server version, the table's row format and the column's
+  indexes are all known to allow it. Aurora MySQL reports a version that reads
+  as 8.0.0, so an instant drop is never assumed there.
+- **Instant changes have a limit on MySQL.** After 64 instant column changes
+  MySQL 8.0.29+ rebuilds the table on the next one; the forecast still calls
+  it instant.
+- **The MySQL rows are from its manual, not measured.** The rates, the
+  instant column drop and the nullability change were measured on MariaDB 11.4
+  only.
 - **Metadata-lock waits are not modelled.** Even an instant `ALTER` queues
   behind a long-running transaction on the same table.
 - **Modules missing from `app/etc/config.php`** are enabled by `setup:upgrade`
   but are invisible to the diff until then. The command warns about each one.
 - **MariaDB** follows the same matrix closely enough for the classification to
-  hold, but apart from instant column drops it was written against MySQL 8's
-  documentation.
+  hold, but apart from instant column drops and nullability changes it was
+  written against MySQL 8's documentation.
 - **Split databases:** tables on a non-default connection are sized through
   their own connection, but this path is not covered by CI.
 

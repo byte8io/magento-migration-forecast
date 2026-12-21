@@ -41,6 +41,9 @@ class SchemaChange
      * @param string $note Why it was classified this way, when not obvious.
      * @param int|null $rows Approximate row count (null when unknown).
      * @param float $estSeconds Estimated duration of this change on its own.
+     * @param int|null $dataBytes Table data size, when the cost depends on it (table rewrites).
+     * @param bool $merged The same ALTER TABLE already rewrites the table for another change,
+     *                     so this one adds no time of its own.
      */
     public function __construct(
         public readonly string $table,
@@ -52,7 +55,9 @@ class SchemaChange
         public readonly bool $blocksWrites,
         public readonly string $note = '',
         public readonly ?int $rows = null,
-        public readonly float $estSeconds = 0.0
+        public readonly float $estSeconds = 0.0,
+        public readonly ?int $dataBytes = null,
+        public readonly bool $merged = false
     ) {
     }
 
@@ -88,7 +93,9 @@ class SchemaChange
             'rebuilds_table' => $this->rebuildsTable,
             'blocks_writes' => $this->blocksWrites,
             'rows' => $this->rows,
+            'data_bytes' => $this->dataBytes,
             'est_secs' => round($this->estSeconds, 1),
+            'merged' => $this->merged,
             'note' => $this->note,
         ];
     }
