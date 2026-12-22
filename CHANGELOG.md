@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.0](https://github.com/byte8io/magento-migration-forecast/compare/v0.3.3...v0.4.0) (2026-12-22)
+
+
+### Features
+
+* cost table changes by size and as the database runs them ([a28ca8b](https://github.com/byte8io/magento-migration-forecast/commit/a28ca8b84f6c837d6d27aadaa2d06347edeb8917))
+
 ## [0.3.3](https://github.com/byte8io/magento-migration-forecast/compare/v0.3.2...v0.3.3) (2026-12-21)
 
 
